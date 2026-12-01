@@ -23,21 +23,29 @@ FORMAT_SELECTOR = "bestaudio[ext=m4a]/bestaudio"
 JS_RUNTIMES = {"deno": {}, "node": {}}
 
 
+def probe(url: str) -> dict:
+    """Read the video's metadata (id, title, captions) without downloading."""
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "js_runtimes": JS_RUNTIMES}) as ydl:
+        return ydl.extract_info(url, download=False)
+
+
 def download_audio(
     url: str,
     on_progress: Callable[[float, str], None],
+    info: dict | None = None,
 ) -> tuple[Path, str]:
     """Download audio for a YouTube URL.
 
     Skips the download entirely if a cached audio file already exists for
-    this video id. Returns (audio_path, video_title).
+    this video id. Returns (audio_path, video_title). `info` is the result
+    of `probe`; without it the video is probed first.
 
     on_progress is called with (percent_0_to_100, label).
     """
-    # Probe metadata first to learn the video id without downloading bytes.
-    on_progress(0.0, "Resolving video…")
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "js_runtimes": JS_RUNTIMES}) as probe:
-        info = probe.extract_info(url, download=False)
+    if info is None:
+        # Probe metadata first to learn the video id without downloading bytes.
+        on_progress(0.0, "Resolving video…")
+        info = probe(url)
 
     video_id = info.get("id", "unknown")
     title = info.get("title", "Untitled")
@@ -71,9 +79,8 @@ def download_audio(
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,  # we use the hook instead
-        # No postprocessor: the m4a stream is already in the final form Whisper
-        # can consume. If the fallback to non-m4a triggers, faster-whisper /
-        # ffmpeg can still read whatever container yt-dlp produced.
+        # No postprocessor: the transcriber decodes the audio with ffmpeg,
+        # which reads the m4a stream and any fallback container.
         "overwrites": False,
         "continuedl": True,  # resume partial downloads
         # Resilience: retry network and extractor errors with internal backoff

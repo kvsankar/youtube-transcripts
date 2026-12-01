@@ -3,6 +3,8 @@ import { marked } from "marked";
 import { fetchTranscript } from "./api";
 import { formatDate } from "./hooks";
 import { StepTrack } from "./StepTrack";
+import { RETRY_HINT, canRetry } from "./retry";
+import { canTranscribeAudio, sourceLabel } from "./source";
 import { displayTitle, statusText } from "./steps";
 import type { Job, TranscriptKind } from "./types";
 
@@ -24,12 +26,16 @@ export function Viewer({
   job,
   onBack,
   onRemove,
+  onRetry,
+  onTranscribeAudio,
   onAddTag,
   onRemoveTag,
 }: {
   job: Job | null;
   onBack: () => void;
   onRemove: (job: Job) => void;
+  onRetry: (job: Job) => Promise<boolean>;
+  onTranscribeAudio: (job: Job) => Promise<boolean>;
   onAddTag: (job: Job, tag: string) => void;
   onRemoveTag: (job: Job, tag: string) => void;
 }) {
@@ -39,6 +45,14 @@ export function Viewer({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
+  const [retrying, setRetrying] = useState(false);
+  const [requeuing, setRequeuing] = useState(false);
+
+  // A request is done when the job changes state, or it failed.
+  useEffect(() => {
+    setRetrying(false);
+    setRequeuing(false);
+  }, [job?.id, job?.status]);
 
   const available = useMemo(
     () => (job ? availableKinds(job) : { summary: false, structured: false, raw: false }),
@@ -104,6 +118,20 @@ export function Viewer({
     window.setTimeout(() => setCopied(false), 2000);
   }
 
+  async function retry() {
+    setRetrying(true);
+    const ok = await onRetry(current);
+    if (!ok) setRetrying(false);
+  }
+
+  async function transcribeAudio() {
+    setRequeuing(true);
+    const ok = await onTranscribeAudio(current);
+    if (!ok) setRequeuing(false);
+  }
+
+  const source = sourceLabel(current);
+
   function addTag() {
     const tag = tagDraft.trim();
     if (tag && !current.tags.includes(tag)) onAddTag(current, tag);
@@ -121,6 +149,7 @@ export function Viewer({
       <div className="reader-meta">
         <span className={current.status === "failed" ? "status-danger" : undefined}>{statusText(current)}</span>
         <span>Added {formatDate(current.created_at)}</span>
+        {source && <span title={current.transcript_detail ?? undefined}>{source}</span>}
         <a className="link" href={current.url} target="_blank" rel="noreferrer">
           Open on YouTube
         </a>
@@ -159,12 +188,17 @@ export function Viewer({
         />
       </div>
 
-      {current.status === "failed" && (
+      {canRetry(current) && (
         <div className="notice notice-danger" role="status">
           <p>
-            <strong>{statusText(current)}.</strong> To try again, remove this video and add its link again.
+            <strong>{statusText(current)}.</strong> {RETRY_HINT}
           </p>
           {current.error && <p className="notice-detail">{current.error}</p>}
+          <div className="notice-actions">
+            <button className="btn btn-primary btn-sm" onClick={retry} disabled={retrying}>
+              {retrying ? "Retrying…" : "Retry"}
+            </button>
+          </div>
         </div>
       )}
 
@@ -195,6 +229,11 @@ export function Viewer({
         </div>
         )}
         <div className="tools">
+          {canTranscribeAudio(current) && (
+            <button className="btn btn-ghost btn-sm" onClick={transcribeAudio} disabled={requeuing}>
+              {requeuing ? "Starting…" : "Transcribe the audio"}
+            </button>
+          )}
           {hasOutput && (
             <button className="btn btn-ghost btn-sm" onClick={copy} disabled={text == null}>
               {copied ? "Copied" : kind === "raw" ? "Copy text" : "Copy as Markdown"}

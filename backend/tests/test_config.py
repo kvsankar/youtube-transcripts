@@ -1,4 +1,4 @@
-"""Tests for CFG-1 and CFG-2 in docs/specs.md.
+"""Tests for CFG-1 to CFG-4 in docs/specs.md.
 
 The settings are read when the modules are imported, so each test imports
 them in a fresh Python process with the environment it needs.
@@ -52,14 +52,30 @@ def test_cfg1_data_dir_default():
     assert Path(got["data"]) == REPO_ROOT / "data"
 
 
-MODEL_CODE = "import json; from app import transcriber; print(json.dumps({'model': transcriber._model_name}))"
+WHISPER_CODE = (
+    "import json; from app import paths, transcriber; "
+    "print(json.dumps({'cli': transcriber.CLI, 'model': str(transcriber.MODEL_PATH), "
+    "'threads': transcriber.THREADS, 'data': str(paths.DATA_DIR)}))"
+)
 
 
-def test_cfg2_whisper_model_from_environment():
-    got = _run(MODEL_CODE, YT_TRANSCRIPTS_WHISPER_MODEL="small")
-    assert got["model"] == "small"
+def test_cfg2_whisper_model_file_from_environment(tmp_path):
+    model = tmp_path / "ggml-small.bin"
+    got = _run(WHISPER_CODE, YT_TRANSCRIPTS_WHISPER_MODEL=str(model))
+    assert Path(got["model"]) == model
 
 
-def test_cfg2_whisper_model_default():
-    got = _run(MODEL_CODE)
-    assert got["model"] == "medium"
+def test_cfg2_whisper_model_file_default(tmp_path):
+    got = _run(WHISPER_CODE, YT_TRANSCRIPTS_DATA_DIR=str(tmp_path))
+    assert Path(got["model"]) == tmp_path / "models" / "ggml-medium-q5_0.bin"
+
+
+def test_cfg3_whisper_program_from_environment_and_default():
+    assert _run(WHISPER_CODE)["cli"] == ["whisper-cli"]
+    got = _run(WHISPER_CODE, YT_TRANSCRIPTS_WHISPER_CLI="/opt/whisper/bin/whisper-cli")
+    assert got["cli"] == ["/opt/whisper/bin/whisper-cli"]
+
+
+def test_cfg4_whisper_threads_from_environment_and_default():
+    assert _run(WHISPER_CODE, YT_TRANSCRIPTS_WHISPER_THREADS="3")["threads"] == 3
+    assert _run(WHISPER_CODE)["threads"] == (os.cpu_count() or 4)

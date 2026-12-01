@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createJobs, deleteJob, setJobTags, subscribeEvents } from "./api";
+import { createJobs, deleteJob, retryJob, setJobTags, subscribeEvents, transcribeJobAudio } from "./api";
 import { confirmAndDelete } from "./confirmRemove";
+import { oncePerJob } from "./retry";
+import { transcribeAudioConfirmText } from "./source";
 import { formatDate, useCssVar, useMediaQuery } from "./hooks";
 import { StepTrack } from "./StepTrack";
 import { displayTitle, statusText } from "./steps";
@@ -11,6 +13,10 @@ const SPLIT_KEY = "yt-transcripts:library-pct";
 const SPLIT_DEFAULT = 35;
 const SPLIT_MIN = 20;
 const SPLIT_MAX = 70;
+
+// One request per video at a time (UI-5, UI-8).
+const retry = oncePerJob(retryJob);
+const transcribeAudio = oncePerJob(transcribeJobAudio);
 
 export function App() {
   const [jobs, setJobs] = useState<Record<string, Job>>({});
@@ -90,7 +96,7 @@ export function App() {
     <div className="app" ref={appRef} data-view={narrow && selected ? "reader" : "list"}>
       <aside className="library" aria-label="Videos">
         <h1 className="brand">YouTube Transcripts</h1>
-        <AddForm onAdd={(urls, tags) => run(() => createJobs(urls, tags))} />
+        <AddForm onAdd={(urls, tags, audio) => run(() => createJobs(urls, tags, audio))} />
         {error && (
           <p className="error-text" role="alert">
             {error}
@@ -157,6 +163,10 @@ export function App() {
           job={selected}
           onBack={() => setSelectedId(null)}
           onRemove={(job) => run(() => confirmAndDelete(job, (m) => window.confirm(m), deleteJob))}
+          onRetry={(job) => run(() => retry(job.id))}
+          onTranscribeAudio={(job) =>
+            window.confirm(transcribeAudioConfirmText(job)) ? run(() => transcribeAudio(job.id)) : Promise.resolve(false)
+          }
           onAddTag={(job, tag) => run(() => setJobTags(job.id, [...job.tags, tag]))}
           onRemoveTag={(job, tag) => run(() => setJobTags(job.id, job.tags.filter((t) => t !== tag)))}
         />
@@ -165,9 +175,14 @@ export function App() {
   );
 }
 
-function AddForm({ onAdd }: { onAdd: (urls: string[], tags: string[]) => Promise<boolean> }) {
+function AddForm({
+  onAdd,
+}: {
+  onAdd: (urls: string[], tags: string[], transcribeAudio: boolean) => Promise<boolean>;
+}) {
   const [links, setLinks] = useState("");
   const [tags, setTags] = useState("");
+  const [audio, setAudio] = useState(false);
   const [busy, setBusy] = useState(false);
   const urls = useMemo(() => parseUrls(links), [links]);
 
@@ -175,11 +190,12 @@ function AddForm({ onAdd }: { onAdd: (urls: string[], tags: string[]) => Promise
     e.preventDefault();
     if (!urls.length) return;
     setBusy(true);
-    const added = await onAdd(urls, parseTags(tags));
+    const added = await onAdd(urls, parseTags(tags), audio);
     setBusy(false);
     if (added) {
       setLinks("");
       setTags("");
+      setAudio(false);
     }
   }
 
@@ -209,6 +225,10 @@ function AddForm({ onAdd }: { onAdd: (urls: string[], tags: string[]) => Promise
         placeholder="Tags, separated by commas (optional)"
         onChange={(e) => setTags(e.target.value)}
       />
+      <label className="check">
+        <input type="checkbox" checked={audio} onChange={(e) => setAudio(e.target.checked)} />
+        Transcribe the audio, even if YouTube has captions
+      </label>
       <div className="add-row">
         <button className="btn btn-primary" type="submit" disabled={busy || urls.length === 0}>
           {busy ? "Adding…" : urls.length > 1 ? `Add ${urls.length} videos` : "Add video"}

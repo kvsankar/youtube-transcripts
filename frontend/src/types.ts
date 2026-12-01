@@ -23,6 +23,9 @@ export interface Job {
   created_at: number;
   updated_at: number;
   tags: string[];
+  transcribe_audio: boolean;
+  transcript_source: "captions" | "audio" | null;
+  transcript_detail: string | null;
 }
 
 export type ServerEvent =

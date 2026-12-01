@@ -58,6 +58,12 @@ class Job:
     tags: list[str] = field(default_factory=list)
     # How many times a restart put this job back in the queue (JOB-2).
     restarts: int = 0
+    # TR-5: transcribe the audio even when YouTube has captions.
+    transcribe_audio: bool = False
+    # TR-6: where the raw transcript came from ("captions" or "audio"),
+    # and the exact source (captions track, or engine and model).
+    transcript_source: Optional[str] = None
+    transcript_detail: Optional[str] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -73,6 +79,7 @@ class Job:
                 data["tags"] = []
         elif raw_tags is None:
             data["tags"] = []
+        data["transcribe_audio"] = bool(data.get("transcribe_audio"))
         return cls(**data)
 
 
@@ -82,6 +89,7 @@ _COLUMNS = (
     "id", "url", "status", "progress", "stage_label",
     "title", "audio_path", "raw_transcript_path", "structured_transcript_path",
     "summary_path", "error", "created_at", "updated_at", "tags", "restarts",
+    "transcribe_audio", "transcript_source", "transcript_detail",
 )
 
 # A restart puts an interrupted job back in the queue this many times (JOB-2).
@@ -132,8 +140,13 @@ class JobStore:
 
     # --- writes ----------------------------------------------------------
 
-    def create(self, url: str, tags: Optional[list[str]] = None) -> Job:
-        job = Job(id=str(uuid.uuid4()), url=url, tags=list(tags or []))
+    def create(
+        self, url: str, tags: Optional[list[str]] = None, transcribe_audio: bool = False
+    ) -> Job:
+        job = Job(
+            id=str(uuid.uuid4()), url=url, tags=list(tags or []),
+            transcribe_audio=transcribe_audio,
+        )
         values = tuple(_encode_for_db(c, getattr(job, c)) for c in _COLUMNS)
         placeholders = ", ".join("?" for _ in _COLUMNS)
         with self._write_lock:
@@ -156,6 +169,49 @@ class JobStore:
         with self._write_lock:
             cur = self._conn.execute(
                 f"UPDATE jobs SET {set_clause} WHERE id = ?", values
+            )
+            if cur.rowcount == 0:
+                return None
+        job = self.get(job_id)
+        if job is not None:
+            self._broadcast({"type": "job.updated", "job": job.to_dict()})
+        return job
+
+    def retry(self, job_id: str) -> Optional[Job]:
+        """Put a failed job back in the queue (JOB-3). Returns None, and
+        changes nothing, when the job does not exist or is not failed. The
+        status check and the change are one UPDATE, so two requests at the
+        same time cannot both queue the job."""
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE jobs SET status = 'queued', progress = 0, "
+                "stage_label = 'Queued', error = NULL, restarts = 0, "
+                "updated_at = ? WHERE id = ? AND status = 'failed'",
+                (time.time(), job_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        job = self.get(job_id)
+        if job is not None:
+            self._broadcast({"type": "job.updated", "job": job.to_dict()})
+        return job
+
+    def transcribe_audio(self, job_id: str) -> Optional[Job]:
+        """Queue a job again to transcribe its audio instead of using its
+        captions (TR-5). Allowed for a done or failed job whose transcript
+        did not come from the audio. Drops the transcript, the tidied text
+        and the digest from the job; their files stay on disk. Returns None,
+        and changes nothing, when the job does not qualify."""
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE jobs SET status = 'queued', progress = 0, "
+                "stage_label = 'Queued', error = NULL, restarts = 0, "
+                "transcribe_audio = 1, raw_transcript_path = NULL, "
+                "structured_transcript_path = NULL, summary_path = NULL, "
+                "transcript_source = NULL, transcript_detail = NULL, "
+                "updated_at = ? WHERE id = ? AND status IN ('done', 'failed') "
+                "AND COALESCE(transcript_source, '') != 'audio'",
+                (time.time(), job_id),
             )
             if cur.rowcount == 0:
                 return None
@@ -290,7 +346,7 @@ class JobStore:
                 error = (
                     f"{_ERROR_PREFIX[job.status]}: the service stopped during this "
                     f"step again after a restart (for example, it ran out of "
-                    f"memory). To retry, submit the URL again."
+                    f"memory). Choose Retry to run it again."
                 )
                 failed.append(self.update(
                     job.id, status="failed", stage_label="Failed", error=error,

@@ -216,6 +216,15 @@ textarea.input {
   gap: var(--space-related);
 }
 
+.check {
+  display: flex;
+  gap: var(--space-inline);
+  align-items: center;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
 .add-row {
   display: flex;
   flex-wrap: wrap;
@@ -528,6 +537,11 @@ textarea.input {
 .notice-danger {
   border-color: var(--color-danger);
   background: var(--color-danger-tint);
+}
+
+.notice-actions {
+  display: flex;
+  gap: var(--space-related);
 }
 
 .notice-detail {

@@ -1,18 +1,21 @@
 """Single-worker async pipeline that drives jobs through their lifecycle.
 
 Stages:
-    queued -> downloading -> transcribing -> structuring -> done
-                                                          \\-> failed
+    queued -> downloading -> transcribing -> structuring -> summarizing -> done
+                                                                        \\-> failed
 
-Why a single worker: faster-whisper holds a single GPU model; running two
-transcriptions in parallel is slower than serial. Downloads could parallelize
-but pipelining adds enough complexity to defer.
+The download step takes the video's YouTube captions when it has English
+ones (TR-4); otherwise, or when the job asks for it (TR-5), it downloads the
+audio and the transcribe step runs whisper.cpp on it.
+
+Why a single worker: one transcription already uses every CPU core; running
+two in parallel is slower than serial and needs twice the memory.
 """
 
 import asyncio
 import logging
 
-from . import downloader, transcriber, structurer, summarizer
+from . import captions, downloader, transcriber, structurer, summarizer
 from .jobs import Job, store
 
 
@@ -34,8 +37,8 @@ async def _run_one(job_id: str) -> None:
 
     loop = asyncio.get_running_loop()
 
-    # ----- Download -------------------------------------------------------
-    store.update(job_id, status="downloading", progress=0.0, stage_label="Starting download…")
+    # ----- Download: captions, or else the audio (TR-4, TR-5) -------------
+    store.update(job_id, status="downloading", progress=0.0, stage_label="Finding the video…")
 
     def dl_progress(pct: float, label: str) -> None:
         # Called from a thread (yt-dlp runs synchronously); marshal to loop
@@ -46,36 +49,68 @@ async def _run_one(job_id: str) -> None:
         )
 
     try:
-        audio_path, title = await asyncio.to_thread(
-            downloader.download_audio, job.url, dl_progress
-        )
+        info = await asyncio.to_thread(downloader.probe, job.url)
     except Exception as exc:
         log.exception("Download failed for %s", job.url)
         store.update(job_id, status="failed", error=f"Download failed: {exc}")
         return
+    if info.get("title"):
+        store.update(job_id, title=info["title"])
 
-    store.update(job_id, audio_path=str(audio_path), title=title)
+    found = None
+    if not job.transcribe_audio:
+        store.update(job_id, stage_label="Looking for YouTube captions…")
+        try:
+            found = await asyncio.to_thread(captions.fetch, job.url, info)
+        except Exception:
+            log.exception("Could not fetch captions for %s; using the audio", job.url)
 
-    # ----- Transcribe -----------------------------------------------------
-    store.update(job_id, status="transcribing", progress=0.0, stage_label="Loading model…")
-
-    def tr_progress(pct: float, label: str) -> None:
-        loop.call_soon_threadsafe(
-            lambda p=pct, l=label: store.update(
-                job_id, progress=p, stage_label=l
+    if found is not None:
+        raw_path, detail = found
+        source = "captions"
+        store.update(
+            job_id, status="transcribing", progress=100.0,
+            stage_label="Using YouTube captions",
+        )
+    else:
+        try:
+            audio_path, _title = await asyncio.to_thread(
+                downloader.download_audio, job.url, dl_progress, info
             )
-        )
+        except Exception as exc:
+            log.exception("Download failed for %s", job.url)
+            store.update(job_id, status="failed", error=f"Download failed: {exc}")
+            return
 
-    try:
-        raw_path = await asyncio.to_thread(
-            transcriber.transcribe, audio_path, tr_progress
-        )
-    except Exception as exc:
-        log.exception("Transcription failed for %s", audio_path)
-        store.update(job_id, status="failed", error=f"Transcription failed: {exc}")
-        return
+        store.update(job_id, audio_path=str(audio_path))
 
-    store.update(job_id, raw_transcript_path=str(raw_path))
+        # ----- Transcribe -------------------------------------------------
+        store.update(job_id, status="transcribing", progress=0.0, stage_label="Transcribing 0%")
+
+        def tr_progress(pct: float, label: str) -> None:
+            loop.call_soon_threadsafe(
+                lambda p=pct, l=label: store.update(
+                    job_id, progress=p, stage_label=l
+                )
+            )
+
+        try:
+            raw_path = await asyncio.to_thread(
+                transcriber.transcribe, audio_path, tr_progress
+            )
+        except Exception as exc:
+            log.exception("Transcription failed for %s", audio_path)
+            store.update(job_id, status="failed", error=f"Transcription failed: {exc}")
+            return
+        source = "audio"
+        detail = transcriber.describe()
+
+    store.update(
+        job_id,
+        raw_transcript_path=str(raw_path),
+        transcript_source=source,
+        transcript_detail=detail,
+    )
 
     # ----- Structure ------------------------------------------------------
     store.update(

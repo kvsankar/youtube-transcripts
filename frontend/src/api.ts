@@ -2,12 +2,13 @@ import type { Job, ServerEvent } from "./types";
 
 export async function createJobs(
   urls: string[],
-  tags: string[] = []
+  tags: string[] = [],
+  transcribeAudio = false
 ): Promise<Job[]> {
   const res = await fetch("/api/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ urls, tags }),
+    body: JSON.stringify({ urls, tags, transcribe_audio: transcribeAudio }),
   });
   if (!res.ok) {
     throw new Error(`createJobs failed: ${res.status} ${await res.text()}`);
@@ -21,6 +22,22 @@ export async function deleteJob(jobId: string): Promise<void> {
   if (!res.ok && res.status !== 404) {
     throw new Error(`deleteJob failed: ${res.status}`);
   }
+}
+
+export async function retryJob(jobId: string): Promise<Job> {
+  const res = await fetch(`/api/jobs/${jobId}/retry`, { method: "POST" });
+  if (!res.ok) {
+    throw new Error(`retryJob failed: ${res.status}`);
+  }
+  return (await res.json()) as Job;
+}
+
+export async function transcribeJobAudio(jobId: string): Promise<Job> {
+  const res = await fetch(`/api/jobs/${jobId}/transcribe-audio`, { method: "POST" });
+  if (!res.ok) {
+    throw new Error(`transcribeJobAudio failed: ${res.status}`);
+  }
+  return (await res.json()) as Job;
 }
 
 export async function setJobTags(jobId: string, tags: string[]): Promise<Job> {

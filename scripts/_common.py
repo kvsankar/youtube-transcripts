@@ -62,21 +62,6 @@ def has_command(cmd: str) -> bool:
     return shutil.which(cmd) is not None
 
 
-def has_nvidia_gpu() -> bool:
-    """Detect an NVIDIA GPU usable for CUDA. Conservative — false negatives
-    are fine (user can override with --gpu). False positives are bad."""
-    if not has_command("nvidia-smi"):
-        return False
-    try:
-        r = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=10,
-        )
-        return r.returncode == 0 and bool(r.stdout.strip())
-    except Exception:
-        return False
-
-
 def cmd_version(cmd: str, args: list[str] = ["--version"]) -> str | None:
     try:
         r = subprocess.run([cmd, *args], capture_output=True, text=True, timeout=10)

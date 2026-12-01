@@ -5,12 +5,12 @@
 # ///
 """One-shot installer.
 
-  uv run scripts/install.py            # auto-detect GPU vs CPU
-  uv run scripts/install.py --gpu      # force CUDA 12.1 wheels
-  uv run scripts/install.py --cpu      # force CPU-only wheels
+  uv run scripts/install.py
+  uv run scripts/install.py --no-frontend
 
-Picks the right torch extra (gpu/cpu), runs `uv sync` for the backend,
-`npm install` for the frontend, then runs the doctor for a final check.
+Runs `uv sync` for the backend and `npm install` for the frontend, then
+runs the doctor for a final check. whisper.cpp (`whisper-cli`) and its
+model file are installed separately; see the README.
 """
 
 import argparse
@@ -19,16 +19,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (  # noqa: E402
-    BACKEND_DIR, FRONTEND_DIR, fail, has_command, has_nvidia_gpu,
-    header, info, ok, run, warn,
+    BACKEND_DIR, FRONTEND_DIR, fail, has_command,
+    header, info, ok, run,
 )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    g = parser.add_mutually_exclusive_group()
-    g.add_argument("--gpu", action="store_true", help="Force CUDA 12.1 torch wheels")
-    g.add_argument("--cpu", action="store_true", help="Force CPU-only torch wheels")
     parser.add_argument(
         "--no-frontend", action="store_true",
         help="Skip frontend npm install (backend-only setup)",
@@ -55,31 +52,15 @@ def main() -> int:
         fail(f"Install missing prerequisites first: {', '.join(missing)}")
         return 1
 
-    # 2. Decide on the torch extra
-    header("Choosing torch wheel variant")
-    if args.gpu:
-        extra = "gpu"
-        info("Forced via --gpu")
-    elif args.cpu:
-        extra = "cpu"
-        info("Forced via --cpu")
-    elif has_nvidia_gpu():
-        extra = "gpu"
-        ok("NVIDIA GPU detected -> installing CUDA 12.1 torch wheels (~5.2 GB venv)")
-    else:
-        extra = "cpu"
-        info("No NVIDIA GPU detected -> installing CPU torch wheels (~1.2 GB venv)")
-        info("(Override with --gpu if you have CUDA drivers but nvidia-smi is unavailable.)")
-
-    # 3. Backend sync
-    header(f"Installing backend dependencies (--extra {extra})")
-    rc = run(["uv", "sync", "--extra", extra], cwd=BACKEND_DIR)
+    # 2. Backend sync
+    header("Installing backend dependencies")
+    rc = run(["uv", "sync"], cwd=BACKEND_DIR)
     if rc != 0:
         fail("Backend uv sync failed.")
         return rc
     ok("Backend installed.")
 
-    # 4. Frontend install
+    # 3. Frontend install
     if not args.no_frontend:
         header("Installing frontend dependencies")
         rc = run(["npm", "install"], cwd=FRONTEND_DIR)
@@ -88,7 +69,7 @@ def main() -> int:
             return rc
         ok("Frontend installed.")
 
-    # 5. Run doctor for the final picture
+    # 4. Run doctor for the final picture
     doctor = Path(__file__).with_name("doctor.py")
     if doctor.exists():
         header("Health check")
@@ -99,8 +80,6 @@ def main() -> int:
     info("Or individually:")
     info("  Backend  : (cd backend && uv run uvicorn app.main:app --reload --port 8765)")
     info("  Frontend : (cd frontend && npm run dev)")
-    if extra == "gpu" and not has_nvidia_gpu():
-        warn("You forced --gpu but nvidia-smi isn't available — runtime will fall back to CPU.")
     return 0
 
 

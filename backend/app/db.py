@@ -55,3 +55,15 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE jobs ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
     if "restarts" not in existing_cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0")
+    if "transcribe_audio" not in existing_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN transcribe_audio INTEGER NOT NULL DEFAULT 0")
+    if "transcript_source" not in existing_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN transcript_source TEXT")
+        conn.execute("ALTER TABLE jobs ADD COLUMN transcript_detail TEXT")
+        # TR-6: every transcript made before captions existed came from
+        # faster-whisper with the `medium` model.
+        conn.execute(
+            "UPDATE jobs SET transcript_source = 'audio', "
+            "transcript_detail = 'faster-whisper medium' "
+            "WHERE raw_transcript_path IS NOT NULL"
+        )

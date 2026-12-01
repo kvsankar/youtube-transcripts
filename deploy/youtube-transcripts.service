@@ -18,7 +18,7 @@ EnvironmentFile=/etc/youtube-transcripts.env
 ExecStart=/srv/youtube-transcripts/backend/.venv/bin/uvicorn app.main:app --host ${YT_TRANSCRIPTS_HOST} --port ${YT_TRANSCRIPTS_PORT} --log-level info
 Restart=on-failure
 RestartSec=5
-# Whisper `medium` on the CPU uses about 2 GB while it runs.
+# whisper.cpp runs as a child process; it uses about 1.3 GB while it runs.
 MemoryMax=3G
 PrivateTmp=true
 NoNewPrivileges=true

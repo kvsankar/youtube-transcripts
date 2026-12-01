@@ -8,7 +8,7 @@
   uv run scripts/doctor.py
 
 Verifies every prerequisite the app needs at runtime: uv, node/npm,
-ffmpeg, the claude CLI, GPU presence, and the Anthropic auth path.
+ffmpeg, whisper.cpp (`whisper-cli`), the claude CLI, and the Anthropic auth path.
 Exits non-zero if any *required* check fails.
 """
 
@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (  # noqa: E402
-    cmd_version, fail, has_command, has_nvidia_gpu, header, ok, warn,
+    cmd_version, fail, has_command, header, ok, warn,
 )
 
 
@@ -66,11 +66,12 @@ def main() -> int:
         fail("ANTHROPIC_API_KEY is set but the `claude` CLI is missing — install it.")
         ok_all = False
 
-    header("GPU / acceleration (optional — falls back to CPU)")
-    if has_nvidia_gpu():
-        ok("NVIDIA GPU detected via nvidia-smi")
+    header("Transcription of videos without captions")
+    cli = os.environ.get("YT_TRANSCRIPTS_WHISPER_CLI") or "whisper-cli"
+    if has_command(cli):
+        ok(f"whisper.cpp: {cli} found")
     else:
-        warn("No NVIDIA GPU detected -> Whisper will run on CPU (much slower)")
+        warn(f"whisper.cpp: {cli} not found -> only videos with YouTube captions will work")
 
     header("Result")
     if ok_all:

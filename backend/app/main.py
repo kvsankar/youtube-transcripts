@@ -55,6 +55,8 @@ app.add_middleware(
 class CreateJobsRequest(BaseModel):
     urls: list[HttpUrl]
     tags: Optional[list[str]] = None
+    # TR-5: transcribe the audio even when YouTube has captions.
+    transcribe_audio: bool = False
 
 
 class TagsRequest(BaseModel):
@@ -72,7 +74,9 @@ def create_jobs(payload: CreateJobsRequest) -> dict:
         url_str = str(url)
         existing = store.find_by_url(url_str)
         if existing is None:
-            job = store.create(url_str, tags=incoming_tags)
+            job = store.create(
+                url_str, tags=incoming_tags, transcribe_audio=payload.transcribe_audio
+            )
             pipeline.submit(job)
             results.append(job.to_dict())
             continue
@@ -91,6 +95,7 @@ def create_jobs(payload: CreateJobsRequest) -> dict:
                 progress=0.0,
                 stage_label="Queued",
                 restarts=0,
+                transcribe_audio=existing.transcribe_audio or payload.transcribe_audio,
             )
             revived = store.get(existing.id)
             if revived is not None:
@@ -134,6 +139,34 @@ def set_job_tags(job_id: str, payload: TagsRequest) -> dict:
     job = store.update(job_id, tags=cleaned)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
+    return job.to_dict()
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str) -> dict:
+    """Run a failed job again from the step that failed (JOB-3)."""
+    job = store.retry(job_id)
+    if job is None:
+        if store.get(job_id) is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        raise HTTPException(status_code=409, detail="only a failed job can be retried")
+    pipeline.submit(job)
+    return job.to_dict()
+
+
+@app.post("/api/jobs/{job_id}/transcribe-audio")
+def transcribe_job_audio(job_id: str) -> dict:
+    """Transcribe the audio of a done or failed job instead of using its
+    YouTube captions (TR-5)."""
+    job = store.transcribe_audio(job_id)
+    if job is None:
+        if store.get(job_id) is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        raise HTTPException(
+            status_code=409,
+            detail="only a done or failed job whose text is not from the audio",
+        )
+    pipeline.submit(job)
     return job.to_dict()
 
 
