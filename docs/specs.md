@@ -38,6 +38,14 @@ they check.
 | TR-5 | A job can ask for the audio to be transcribed even when YouTube has captions: `transcribe_audio` in `POST /api/jobs` for new videos, or `POST /api/jobs/{id}/transcribe-audio` for a done or failed job whose text did not come from the audio. The second queues the job again with the request set, and drops its transcript, tidied text and digest from the job (the files stay on disk); title, tags and added time stay. It answers 404 for an unknown job and 409 for any other job, as one conditional database update, so two requests queue the job once. |
 | TR-6 | Each job records where its raw transcript came from: `transcript_source` is `captions` or `audio`, and `transcript_detail` names the captions track (for example "YouTube automatic captions (en-orig)") or the engine and model (for example "whisper.cpp, ggml-medium-q5_0.bin"). Transcripts made before this record existed came from faster-whisper `medium` and are recorded as such. |
 
+## Tidying up
+
+| ID | Requirement |
+| --- | --- |
+| ST-1 | The Tidy up step gives Claude the raw transcript in chunks. A transcript of at most 5,000 words is one chunk. A longer one is split into the fewest chunks of at most 5,000 words, of even size; each cut is at the first sentence end at or after the even size, within 2,000 words, or else at the even size. So text without punctuation, such as YouTube captions, is cut into even chunks of at most 5,000 words, and no chunk has more than 7,000 words. |
+| ST-2 | Each finished chunk is saved beside the transcripts, keyed by the chunk's text. When the step runs again (Retry, or a restart), a chunk whose saved part exists is not sent to Claude again. The saved parts are deleted when the tidied transcript is written. |
+| ST-3 | The log names each chunk's number, size in words and time taken. |
+
 ## Job list
 
 | ID | Requirement |

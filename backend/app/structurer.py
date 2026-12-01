@@ -13,9 +13,11 @@ The model is given strict instructions: re-flow the raw narration into
 paragraphs, headings, and proper punctuation. Do NOT summarize, paraphrase,
 add, or remove words.
 
-Long transcripts are split into ~5k-word chunks at sentence boundaries and
-processed serially. This keeps each call comfortably within Sonnet's output
-window and gives the UI per-chunk progress.
+Long transcripts are split into even chunks of at most ~5k words, at
+sentence boundaries where there are any (ST-1), and processed serially.
+This keeps each call comfortably within Sonnet's output window and gives
+the UI per-chunk progress. Each finished chunk is saved, so a rerun after a
+failure sends only the chunks not yet done (ST-2).
 
 Notes on the other flags:
 - `--system-prompt` (replace, not append) is used so dynamic per-machine
@@ -27,13 +29,20 @@ Notes on the other flags:
 """
 
 import asyncio
+import hashlib
+import logging
+import math
 import os
+import shutil
+import time
 from pathlib import Path
 from typing import Callable
 
 from .paths import TRANSCRIPTS_DIR
 from .retry import with_retry
 
+
+log = logging.getLogger(__name__)
 
 # `--bare` makes the CLI use ANTHROPIC_API_KEY exclusively and skips the
 # slow per-call init (hooks, MCP, plugins, auto-memory). Computed at import
@@ -59,7 +68,8 @@ Return Markdown."""
 
 CLAUDE_MODEL = "claude-sonnet-4-6"
 
-# Target ~5k words per chunk (~6.5k tokens). Max ~7k before forcing a split.
+# Chunks of at most ~5k words (~6.5k tokens); a cut may move up to the next
+# sentence end, but never past ~7k words (ST-1).
 TARGET_CHUNK_WORDS = 5000
 MAX_CHUNK_WORDS = 7000
 
@@ -85,9 +95,19 @@ async def structure_transcript(
 
     raw_text = raw_path.read_text(encoding="utf-8")
     chunks = _chunk_text(raw_text, TARGET_CHUNK_WORDS, MAX_CHUNK_WORDS)
+    parts_dir = TRANSCRIPTS_DIR / f"{stem}.structured.parts"
+    parts_dir.mkdir(exist_ok=True)
 
     structured_pieces: list[str] = []
     for idx, chunk in enumerate(chunks, start=1):
+        # ST-2: a chunk finished in an earlier run is not sent again.
+        key = hashlib.sha256(chunk.encode("utf-8")).hexdigest()[:16]
+        part_path = parts_dir / f"{key}.md"
+        if part_path.exists() and part_path.stat().st_size > 0:
+            structured_pieces.append(part_path.read_text(encoding="utf-8"))
+            log.info("Structuring chunk %d/%d: using the saved part", idx, len(chunks))
+            continue
+
         def report(suffix: str = "", i: int = idx) -> None:
             if on_progress:
                 on_progress(
@@ -103,6 +123,7 @@ async def structure_transcript(
         def on_retry(next_attempt: int, total: int) -> None:
             report(f" (retry {next_attempt}/{total})")
 
+        started = time.monotonic()
         piece = await with_retry(
             f"structurer chunk {idx}/{len(chunks)}",
             attempt,
@@ -110,6 +131,11 @@ async def structure_transcript(
             backoff_seconds=RETRY_BACKOFF_SECONDS,
             on_retry=on_retry,
         )
+        log.info(
+            "Structured chunk %d/%d: %d words in %.0f s",
+            idx, len(chunks), len(chunk.split()), time.monotonic() - started,
+        )
+        part_path.write_text(piece, encoding="utf-8")
         structured_pieces.append(piece)
 
     structured = "\n\n".join(structured_pieces).strip()
@@ -117,6 +143,7 @@ async def structure_transcript(
         raise RuntimeError("claude returned empty output for every chunk")
 
     out_path.write_text(structured, encoding="utf-8")
+    shutil.rmtree(parts_dir, ignore_errors=True)
     if on_progress:
         on_progress(100.0, "Structuring complete")
     return out_path
@@ -167,25 +194,28 @@ async def _call_claude(text: str) -> str:
 
 
 def _chunk_text(text: str, target_words: int, max_words: int) -> list[str]:
-    """Split text into chunks of roughly target_words, preferring sentence
-    boundaries. Falls back to a hard cut at max_words if no boundary appears.
+    """Split text into the fewest even chunks of at most target_words (ST-1).
+
+    Each cut moves forward to the first sentence end (a word ending in '.',
+    '?' or '!') at or after the even size, if there is one before
+    max_words; otherwise the cut is at the even size, so text without
+    punctuation is not cut only at max_words.
     """
     words = text.split()
-    if len(words) <= max_words:
+    if len(words) <= target_words:
         return [text]
 
+    slack = max_words - target_words
     chunks: list[str] = []
     i = 0
     while i < len(words):
-        end_cap = min(i + max_words, len(words))
-        if end_cap == len(words):
-            chunks.append(" ".join(words[i:end_cap]))
+        left = len(words) - i
+        if left <= target_words:
+            chunks.append(" ".join(words[i:]))
             break
-
-        # Look for a sentence-ending word in [target, max). Word ending with
-        # '.', '?', '!' marks a natural break point.
-        cut = end_cap  # fallback: hard cut at max
-        for j in range(i + target_words, end_cap):
+        size = math.ceil(left / math.ceil(left / target_words))
+        cut = i + size
+        for j in range(i + size, min(i + size + slack, len(words)) + 1):
             if words[j - 1].endswith((".", "?", "!")):
                 cut = j
                 break
