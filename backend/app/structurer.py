@@ -68,10 +68,10 @@ Return Markdown."""
 
 CLAUDE_MODEL = "claude-sonnet-4-6"
 
-# Chunks of at most ~5k words (~6.5k tokens); a cut may move up to the next
-# sentence end, but never past ~7k words (ST-1).
+# Chunks of at most ~5k words (~6.5k tokens), of even size (ST-1). A cut moves
+# back to a sentence end in the last SENTENCE_WINDOW part of the chunk.
 TARGET_CHUNK_WORDS = 5000
-MAX_CHUNK_WORDS = 7000
+SENTENCE_WINDOW = 0.1
 
 # Per-attempt timeout. Generous enough to absorb subscription throttling
 # (we've measured chunks taking 4-7 min during heavy throttling) without
@@ -94,7 +94,7 @@ async def structure_transcript(
         return out_path
 
     raw_text = raw_path.read_text(encoding="utf-8")
-    chunks = _chunk_text(raw_text, TARGET_CHUNK_WORDS, MAX_CHUNK_WORDS)
+    chunks = _chunk_text(raw_text, TARGET_CHUNK_WORDS)
     parts_dir = TRANSCRIPTS_DIR / f"{stem}.structured.parts"
     parts_dir.mkdir(exist_ok=True)
 
@@ -193,19 +193,18 @@ async def _call_claude(text: str) -> str:
     return out
 
 
-def _chunk_text(text: str, target_words: int, max_words: int) -> list[str]:
+def _chunk_text(text: str, target_words: int) -> list[str]:
     """Split text into the fewest even chunks of at most target_words (ST-1).
 
-    Each cut moves forward to the first sentence end (a word ending in '.',
-    '?' or '!') at or after the even size, if there is one before
-    max_words; otherwise the cut is at the even size, so text without
-    punctuation is not cut only at max_words.
+    Each cut moves back to the last sentence end (a word ending in '.', '?'
+    or '!') in the last tenth of the even size, if there is one; otherwise
+    it is at the even size. A stray full stop, as in YouTube captions,
+    therefore moves a cut by at most a tenth of a chunk.
     """
     words = text.split()
     if len(words) <= target_words:
         return [text]
 
-    slack = max_words - target_words
     chunks: list[str] = []
     i = 0
     while i < len(words):
@@ -215,7 +214,7 @@ def _chunk_text(text: str, target_words: int, max_words: int) -> list[str]:
             break
         size = math.ceil(left / math.ceil(left / target_words))
         cut = i + size
-        for j in range(i + size, min(i + size + slack, len(words)) + 1):
+        for j in range(i + size, i + size - int(size * SENTENCE_WINDOW), -1):
             if words[j - 1].endswith((".", "?", "!")):
                 cut = j
                 break

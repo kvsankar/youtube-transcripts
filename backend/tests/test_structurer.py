@@ -22,7 +22,7 @@ def _words(n: int, every: int = 0) -> str:
 def test_st1_unpunctuated_text_is_cut_into_even_chunks_near_the_target():
     text = _words(10518)
 
-    chunks = structurer._chunk_text(text, target_words=5000, max_words=7000)
+    chunks = structurer._chunk_text(text, target_words=5000)
 
     sizes = [len(c.split()) for c in chunks]
     assert len(chunks) == 3
@@ -31,26 +31,42 @@ def test_st1_unpunctuated_text_is_cut_into_even_chunks_near_the_target():
     assert " ".join(chunks).split() == text.split()
 
 
-def test_st1_cuts_at_the_first_sentence_end_after_the_even_size():
+def test_st1_stray_full_stops_in_captions_keep_the_chunks_even():
+    # YouTube captions have no sentences, but a few words end in "." (for
+    # example "etc."). The webinar's captions were cut at 5010, 4416, 1092.
+    words = _words(10518).split()
+    for i in (5010, 7000):
+        words[i - 1] += "."
+    text = " ".join(words)
+
+    sizes = [len(c.split()) for c in structurer._chunk_text(text, target_words=5000)]
+
+    assert len(sizes) == 3
+    assert max(sizes) <= 5000
+    assert max(sizes) - min(sizes) <= 10518 // 3 // 10
+    assert sum(sizes) == 10518
+
+
+def test_st1_cuts_at_the_last_sentence_end_shortly_before_the_even_size():
     text = _words(10000, every=700)  # sentence ends at 700, 1400, ...
 
-    chunks = structurer._chunk_text(text, target_words=5000, max_words=7000)
+    chunks = structurer._chunk_text(text, target_words=5000)
 
-    # Even size 5000; the first sentence end at or after it is word 5600.
-    assert len(chunks[0].split()) == 5600
+    # Even size 5000; the last sentence end in the 500 words before it is 4900.
+    assert len(chunks[0].split()) == 4900
     assert chunks[0].endswith(".")
     assert " ".join(chunks).split() == text.split()
-    assert all(len(c.split()) <= 7000 for c in chunks)
+    assert all(len(c.split()) <= 5000 for c in chunks)
 
 
 def test_st1_short_text_is_one_chunk():
     text = _words(5000)
 
-    assert structurer._chunk_text(text, target_words=5000, max_words=7000) == [text]
+    assert structurer._chunk_text(text, target_words=5000) == [text]
 
 
-def test_st1_text_between_target_and_max_is_split():
-    chunks = structurer._chunk_text(_words(6000), target_words=5000, max_words=7000)
+def test_st1_text_just_over_the_target_is_split_in_two():
+    chunks = structurer._chunk_text(_words(6000), target_words=5000)
 
     assert [len(c.split()) for c in chunks] == [3000, 3000]
 
@@ -70,7 +86,6 @@ def fake_claude(tmp_path, monkeypatch):
     monkeypatch.setattr(structurer, "_call_claude", call)
     monkeypatch.setattr(structurer, "TRANSCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(structurer, "TARGET_CHUNK_WORDS", 100)
-    monkeypatch.setattr(structurer, "MAX_CHUNK_WORDS", 140)
     monkeypatch.setattr(structurer, "RETRY_ATTEMPTS", 1)
     raw = tmp_path / "vid.captions.raw.txt"
     raw.write_text(_words(300), encoding="utf-8")
